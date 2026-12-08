@@ -1,11 +1,11 @@
 # RDKrawler
 
-**Web Intelligence Engine — crawl anything, discover everything.**
+**Web Intelligence Engine: crawl anything, discover everything.**
 
 [![CI](https://github.com/rsdenck/rdkrawler/actions/workflows/ci.yml/badge.svg)](https://github.com/rsdenck/rdkrawler/actions/workflows/ci.yml)
 
 RDKrawler é um motor modular de crawling e agregação de busca. Este repositório
-contém os **Milestones 1–5**: binário CLI em Go com crawler HTTP concorrente,
+contém os **Milestones 1 a 5**: binário CLI em Go com crawler HTTP concorrente,
 extração de conteúdo, armazenamento JSONL, um sidecar Python opcional de
 extração, busca web agregada via provedores plugáveis (DuckDuckGo incluído), um
 índice full-text local em SQLite FTS5, uma API REST com jobs assíncronos de
@@ -352,9 +352,9 @@ qualquer (Python, Go, Node, …) que conversa com o RDKrawler por um protocolo
 `go plugin` (`.so`, sem suporte a Windows) e permite escrever plugins em
 qualquer linguagem. Dois tipos são suportados:
 
-- `provider` — implementa `search.Provider` e passa a ser resolvido por nome em
+- `provider`: implementa `search.Provider` e passa a ser resolvido por nome em
   `search --provider <nome>` e em `/api/v1/search?provider=<nome>`.
-- `extractor` — implementa `crawl.FullEnricher` e enriquece o crawl (título,
+- `extractor`: implementa `crawl.FullEnricher` e enriquece o crawl (título,
   descrição, texto, metadata, links), com o sidecar tendo precedência quando
   habilitado.
 
@@ -374,11 +374,11 @@ Um plugin responde a estes métodos (um objeto JSON por linha):
 | Método | `params` | `result` |
 |---|---|---|
 | `init` | `{"config": {...}}` | `null` |
-| `name` | — | `"stub-provider"` |
-| `kind` | — | `"provider"` ou `"extractor"` |
+| `name` | (nenhum) | `"stub-provider"` |
+| `kind` | (nenhum) | `"provider"` ou `"extractor"` |
 | `search` | `{"terms","limit","region","safe_search"}` | `[{query,rank,title,url,snippet,fetched_at}]` |
 | `extract` | `{"page_url","html"}` | `{title,description,text,metadata,links}` |
-| `shutdown` | — | `null` |
+| `shutdown` | (nenhum) | `null` |
 
 Requisições levam `{"id":N,"method":...,"params":...}`; respostas levam
 `{"id":N,"result":...}` ou `{"id":N,"error":"mensagem"}`. Há um exemplo completo
