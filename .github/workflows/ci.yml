@@ -1,0 +1,241 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Verify formatting
+        run: |
+          unformatted="$(gofmt -l .)"
+          if [ -n "$unformatted" ]; then
+            echo "The following files need gofmt:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v8
+        with:
+          version: latest
+          args: --timeout=5m
+
+  test:
+    name: Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            race: true
+          - os: macos-latest
+            race: true
+          - os: windows-latest
+            race: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Test with race detector
+        if: matrix.race
+        run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
+
+      - name: Test
+        if: ${{ !matrix.race }}
+        run: go test ./...
+
+      - name: Upload coverage
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage.out
+          if-no-files-found: error
+          retention-days: 14
+
+  build:
+    name: Build (${{ matrix.goos }}/${{ matrix.goarch }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: darwin
+            goarch: amd64
+          - goos: darwin
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+          - goos: windows
+            goarch: arm64
+    env:
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+      CGO_ENABLED: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build binary
+        run: |
+          commit="${GITHUB_SHA:0:7}"
+          date="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          ldflags="-s -w"
+          ldflags="$ldflags -X github.com/rsdenck/rdkrawler/internal/cli.Version=${GITHUB_REF_NAME}"
+          ldflags="$ldflags -X github.com/rsdenck/rdkrawler/internal/cli.Commit=${commit}"
+          ldflags="$ldflags -X github.com/rsdenck/rdkrawler/internal/cli.Date=${date}"
+          out="dist/rdkrawler_${GOOS}_${GOARCH}"
+          if [ "${GOOS}" = "windows" ]; then out="${out}.exe"; fi
+          mkdir -p dist
+          go build -trimpath -ldflags "$ldflags" -o "$out" ./cmd/rdkrawler
+          sha256sum "$out" > "${out}.sha256"
+          ls -l dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rdkrawler-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+
+  python:
+    name: Python sidecar (${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.12"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Byte-compile
+        run: python -m compileall -q sidecar/rdk_sidecar sidecar/tests
+
+      - name: Unit tests
+        run: python -m unittest discover -s sidecar/tests -v
+
+      - name: Smoke test HTTP endpoints
+        run: |
+          python sidecar/rdk_sidecar/app.py --host 127.0.0.1 --port 8765 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+
+          ready=0
+          for _ in $(seq 1 40); do
+            if curl -fsS http://127.0.0.1:8765/health >/dev/null 2>&1; then
+              ready=1
+              break
+            fi
+            sleep 0.25
+          done
+          if [ "$ready" -ne 1 ]; then
+            echo "sidecar did not become healthy"
+            exit 1
+          fi
+
+          health="$(curl -fsS http://127.0.0.1:8765/health)"
+          echo "$health"
+          echo "$health" | grep -q '"status": "ok"'
+
+          response="$(curl -fsS -X POST \
+            -H 'Content-Type: application/json' \
+            -d '{"url":"https://example.com","html":"<html><head><title>CI</title></head><body><p>CI smoke</p></body></html>"}' \
+            http://127.0.0.1:8765/extract)"
+          echo "$response"
+          echo "$response" | grep -q 'CI smoke'
+
+  vulncheck:
+    name: Vulnerability check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          "$(go env GOPATH)/bin/govulncheck" ./...
+
+  ci:
+    name: CI result
+    if: always()
+    needs: [lint, test, build, python, vulncheck]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      LINT: ${{ needs.lint.result }}
+      TEST: ${{ needs.test.result }}
+      BUILD: ${{ needs.build.result }}
+      PYTHON: ${{ needs.python.result }}
+      VULNCHECK: ${{ needs.vulncheck.result }}
+    steps:
+      - name: Summarize
+        run: |
+          echo "lint=$LINT test=$TEST build=$BUILD python=$PYTHON vulncheck=$VULNCHECK"
+          for result in "$LINT" "$TEST" "$BUILD" "$PYTHON" "$VULNCHECK"; do
+            if [ "$result" != "success" ]; then
+              echo "One or more required jobs did not succeed."
+              exit 1
+            fi
+          done
+          echo "All required jobs succeeded."
