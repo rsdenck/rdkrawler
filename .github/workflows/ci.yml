@@ -146,12 +146,18 @@ jobs:
 
   python:
     name: Python sidecar (${{ matrix.python }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.9", "3.12"]
+        include:
+          # python-versions has no 3.9 builds for the ubuntu-26.04 image that
+          # ubuntu-latest points to, so 3.9 runs on a 24.04 runner.
+          - python: "3.9"
+            os: ubuntu-24.04
+          - python: "3.12"
+            os: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v6
