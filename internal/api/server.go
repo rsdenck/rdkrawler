@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/rsdenck/rdkrawler/internal/config"
+	"github.com/rsdenck/rdkrawler/internal/crawl"
 	"github.com/rsdenck/rdkrawler/internal/index"
 	"github.com/rsdenck/rdkrawler/internal/search"
 	"github.com/rsdenck/rdkrawler/internal/search/duckduckgo"
@@ -42,7 +43,10 @@ type Deps struct {
 	SearchStore     storage.SearchStorage
 	Index           index.Index // optional; nil disables /api/v1/find
 	ProviderFactory ProviderFactory
-	Version         string
+	// Enricher, when set, is used by crawl jobs instead of the default sidecar
+	// client. The CLI composes sidecar + plugin extractors into it.
+	Enricher crawl.Enricher
+	Version  string
 }
 
 // Server serves the HTTP API.
@@ -53,6 +57,7 @@ type Server struct {
 	searchStore storage.SearchStorage
 	index       index.Index
 	factory     ProviderFactory
+	enricher    crawl.Enricher
 	version     string
 	token       string
 
@@ -95,6 +100,7 @@ func New(parent context.Context, deps Deps) (*Server, error) {
 		searchStore: deps.SearchStore,
 		index:       deps.Index,
 		factory:     deps.ProviderFactory,
+		enricher:    deps.Enricher,
 		version:     deps.Version,
 		token:       deps.Config.API.Token,
 		providers:   make(map[string]search.Provider),

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"sync"
 	"time"
@@ -299,7 +300,7 @@ func (s *Server) newCrawler(j *job) *crawl.Crawler {
 		Concurrency:       crawlCfg.Concurrency,
 		IncludeSubdomains: crawlCfg.IncludeSubdomains,
 		Logger:            logger,
-		Enricher:          sidecar.New(s.cfg.Sidecar.URL, s.cfg.Sidecar.Enabled, logger),
+		Enricher:          s.jobEnricher(logger),
 		OnRecord: func(record model.Record) {
 			if err := s.store.Save(record); err != nil {
 				logger.Warn("store job record", "url", record.URL, "error", err)
@@ -319,6 +320,16 @@ func (s *Server) newCrawler(j *job) *crawl.Crawler {
 			logger.Warn("job crawl error", "url", url, "error", err)
 		},
 	})
+}
+
+// jobEnricher returns the enricher used by crawl jobs: the injected one when
+// present (CLI composes sidecar + plugin extractors), otherwise the default
+// sidecar client.
+func (s *Server) jobEnricher(logger *slog.Logger) crawl.Enricher {
+	if s.enricher != nil {
+		return s.enricher
+	}
+	return sidecar.New(s.cfg.Sidecar.URL, s.cfg.Sidecar.Enabled, logger)
 }
 
 type createJobRequest struct {

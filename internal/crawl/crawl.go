@@ -29,6 +29,13 @@ type Enricher interface {
 	Extract(ctx context.Context, pageURL, html string) (string, error)
 }
 
+// FullEnricher optionally returns a complete extraction result, letting the
+// crawler merge title, description and text beyond plain-text enrichment. It
+// is implemented by the sidecar client and by extractor plugins.
+type FullEnricher interface {
+	ExtractFull(ctx context.Context, pageURL, html string) (*extract.Result, error)
+}
+
 // Config configures a Crawler.
 type Config struct {
 	MaxDepth          int
@@ -246,12 +253,30 @@ func (c *Crawler) visit(ctx context.Context, t task) model.Record {
 	rec.Fingerprint = parsed.Fingerprint
 
 	if c.cfg.Enricher != nil && c.cfg.Enricher.Enabled() {
-		enriched, enrichErr := c.cfg.Enricher.Extract(ctx, t.url, string(resp.Body))
-		if enrichErr != nil {
-			c.logger.Debug("sidecar extraction failed", "url", t.url, "error", enrichErr)
-		} else if enriched != "" {
-			rec.Text = enriched
-			rec.Fingerprint = extract.Fingerprint(enriched)
+		if fullEnricher, ok := c.cfg.Enricher.(FullEnricher); ok {
+			full, err := fullEnricher.ExtractFull(ctx, t.url, string(resp.Body))
+			if err != nil {
+				c.logger.Debug("enricher full extraction failed", "url", t.url, "error", err)
+			} else if full != nil {
+				if rec.Title == "" {
+					rec.Title = full.Title
+				}
+				if rec.Description == "" {
+					rec.Description = full.Description
+				}
+				if full.Text != "" {
+					rec.Text = full.Text
+					rec.Fingerprint = extract.Fingerprint(full.Text)
+				}
+			}
+		} else {
+			enriched, enrichErr := c.cfg.Enricher.Extract(ctx, t.url, string(resp.Body))
+			if enrichErr != nil {
+				c.logger.Debug("sidecar extraction failed", "url", t.url, "error", enrichErr)
+			} else if enriched != "" {
+				rec.Text = enriched
+				rec.Fingerprint = extract.Fingerprint(enriched)
+			}
 		}
 	}
 

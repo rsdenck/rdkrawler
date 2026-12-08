@@ -426,6 +426,44 @@ func TestFindEndpoint(t *testing.T) {
 	}
 }
 
+func TestSearchHybrid(t *testing.T) {
+	stub := &stubProvider{name: "stub", results: []search.Result{
+		{URL: "https://example.com/web", Title: "Golang Web"},
+	}}
+	env := newTestEnv(t, testOptions{
+		withIndex: true,
+		factory:   stubFactory(map[string]*stubProvider{"stub": stub}),
+	})
+	if err := env.index.AddBatch(context.Background(), []index.Document{
+		{URL: "https://example.com/local", Title: "Golang Local", Content: "golang local content", Lang: "en"},
+	}); err != nil {
+		t.Fatalf("seed index: %v", err)
+	}
+
+	// Without hybrid only the web result is returned.
+	_, body := env.request(http.MethodGet, "/api/v1/search?q=golang", nil, nil)
+	plain := decodeBody[searchResponse](t, body)
+	if plain.Count != 1 || plain.Results[0].Provider != "stub" {
+		t.Fatalf("plain search = %+v", plain)
+	}
+
+	// With hybrid the local hit is boosted ahead of the web result.
+	resp, body := env.request(http.MethodGet, "/api/v1/search?q=golang&hybrid=1", nil, nil)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("hybrid status = %d: %s", resp.StatusCode, body)
+	}
+	hybrid := decodeBody[searchResponse](t, body)
+	if hybrid.Count != 2 {
+		t.Fatalf("hybrid count = %d, want 2: %+v", hybrid.Count, hybrid)
+	}
+	if hybrid.Results[0].Provider != "local" || hybrid.Results[0].URL != "https://example.com/local" {
+		t.Errorf("first result should be the boosted local hit: %+v", hybrid.Results[0])
+	}
+	if hybrid.Results[1].Provider != "stub" || hybrid.Results[1].URL != "https://example.com/web" {
+		t.Errorf("second result should be the web hit: %+v", hybrid.Results[1])
+	}
+}
+
 func TestPagesAndSearchResults(t *testing.T) {
 	env := newTestEnv(t, testOptions{})
 	now := time.Now().UTC()

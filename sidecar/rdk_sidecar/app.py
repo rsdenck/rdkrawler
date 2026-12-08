@@ -39,6 +39,7 @@ class _Extractor(HTMLParser):
         self.title_parts: List[str] = []
         self.metadata: Dict[str, str] = {}
         self.lang: str = ""
+        self.links: List[str] = []
         self._skip_stack: List[str] = []
         self._in_title = False
 
@@ -58,6 +59,10 @@ class _Extractor(HTMLParser):
                 self.metadata[key] = content
         elif tag == "html" and not self.lang:
             self.lang = attributes.get("lang", "").strip()
+        elif tag == "a":
+            href = attributes.get("href", "").strip()
+            if href:
+                self.links.append(href)
 
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
@@ -90,10 +95,18 @@ def extract_html(html: str) -> Dict[str, object]:
     if parser.lang:
         metadata.setdefault("lang", parser.lang)
 
+    seen = set()
+    links: List[str] = []
+    for href in parser.links:
+        if href not in seen:
+            seen.add(href)
+            links.append(href)
+
     return {
         "title": _normalize_space(" ".join(parser.title_parts)),
         "text": _normalize_space(" ".join(parser.text_parts)),
         "metadata": metadata,
+        "links": links,
     }
 
 

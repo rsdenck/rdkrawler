@@ -43,6 +43,18 @@ class ExtractHtmlTests(unittest.TestCase):
         self.assertEqual(result["text"], "")
         self.assertEqual(result["title"], "")
 
+    def test_extracts_deduped_links(self):
+        html = (
+            "<html><body>"
+            '<a href="/one">one</a>'
+            '<a href="/two">two</a>'
+            '<a href="/one">one again</a>'
+            '<a href="">empty</a>'
+            "</body></html>"
+        )
+        result = extract_html(html)
+        self.assertEqual(result["links"], ["/one", "/two"])
+
 
 if __name__ == "__main__":
     unittest.main()

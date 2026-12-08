@@ -17,7 +17,6 @@ import (
 	"github.com/rsdenck/rdkrawler/internal/model"
 	"github.com/rsdenck/rdkrawler/internal/search"
 	"github.com/rsdenck/rdkrawler/internal/search/duckduckgo"
-	"github.com/rsdenck/rdkrawler/internal/sidecar"
 	"github.com/rsdenck/rdkrawler/internal/storage"
 )
 
@@ -34,6 +33,7 @@ type searchFlags struct {
 	crawlDepth    int
 	crawlMaxPages int
 	noIndex       bool
+	hybrid        bool
 }
 
 func (a *app) newSearchCmd() *cobra.Command {
@@ -62,6 +62,7 @@ func (a *app) newSearchCmd() *cobra.Command {
 	cmd.Flags().IntVar(&flags.crawlDepth, "crawl-depth", -1, "crawl depth for --crawl (overrides crawl.max_depth)")
 	cmd.Flags().IntVar(&flags.crawlMaxPages, "crawl-max-pages", 0, "page budget for --crawl (overrides crawl.max_pages)")
 	cmd.Flags().BoolVar(&flags.noIndex, "no-index", false, "do not update the full-text index during --crawl")
+	cmd.Flags().BoolVar(&flags.hybrid, "hybrid", false, "merge local full-text index hits with web results (boosts local)")
 
 	return cmd
 }
@@ -113,6 +114,7 @@ func (a *app) runSearch(cmd *cobra.Command, args []string, flags *searchFlags) e
 	if factory == nil {
 		factory = defaultProvider
 	}
+	factory = a.providerFactoryWithPlugins(cmd.Context(), factory)
 
 	// Apply flag overrides that affect provider construction without mutating
 	// the cached configuration.
@@ -156,6 +158,11 @@ func (a *app) runSearch(cmd *cobra.Command, args []string, flags *searchFlags) e
 	}
 
 	combined = search.Dedupe(combined)
+	if flags.hybrid {
+		if local := a.hybridLocalResults(cmd, cfg, logger, terms, limit); len(local) > 0 {
+			combined = search.HybridRank(local, combined)
+		}
+	}
 	if len(combined) > limit {
 		combined = combined[:limit]
 	}
@@ -185,6 +192,39 @@ func (a *app) runSearch(cmd *cobra.Command, args []string, flags *searchFlags) e
 	}
 
 	return nil
+}
+
+// hybridLocalResults returns local full-text index hits converted to search
+// results, or nil when the index is disabled/unavailable. Used by --hybrid.
+func (a *app) hybridLocalResults(cmd *cobra.Command, cfg *config.Config, logger *slog.Logger, terms string, limit int) []search.Result {
+	idx, err := openConfiguredIndex(cfg, logger)
+	if err != nil {
+		logger.Warn("hybrid: open index", "error", err)
+		return nil
+	}
+	if idx == nil {
+		return nil
+	}
+	defer closeIndex(idx, logger)
+
+	hits, err := idx.Search(cmd.Context(), index.Query{Terms: terms, Limit: limit})
+	if err != nil {
+		logger.Warn("hybrid: local search", "error", err)
+		return nil
+	}
+	out := make([]search.Result, 0, len(hits))
+	for _, hit := range hits {
+		out = append(out, search.Result{
+			Provider:  "local",
+			Query:     terms,
+			Rank:      hit.Rank,
+			Title:     hit.Title,
+			URL:       hit.URL,
+			Snippet:   hit.Snippet,
+			FetchedAt: hit.FetchedAt,
+		})
+	}
+	return out
 }
 
 func (a *app) storeSearchResults(cfg *config.Config, logger *slog.Logger, results []search.Result) error {
@@ -261,7 +301,7 @@ func (a *app) crawlSearchResults(cmd *cobra.Command, cfg *config.Config, logger 
 		Concurrency:       crawlCfg.Concurrency,
 		IncludeSubdomains: crawlCfg.IncludeSubdomains,
 		Logger:            logger,
-		Enricher:          sidecar.New(cfg.Sidecar.URL, cfg.Sidecar.Enabled, logger),
+		Enricher:          a.composeEnricher(cmd.Context(), cfg, logger),
 		OnRecord: func(record model.Record) {
 			if saveErr := store.Save(record); saveErr != nil {
 				logger.Warn("store record", "url", record.URL, "error", saveErr)

@@ -53,7 +53,7 @@ func (a *app) newConfigCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			out, err := yaml.Marshal(cfg)
+			out, err := yaml.Marshal(cfg.Redacted())
 			if err != nil {
 				return err
 			}

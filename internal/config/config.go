@@ -73,6 +73,17 @@ type IndexConfig struct {
 	Path    string `yaml:"path"`
 }
 
+// APIConfig configures the HTTP API server.
+type APIConfig struct {
+	Addr              string   `yaml:"addr"`
+	Token             string   `yaml:"token"`
+	ReadTimeout       Duration `yaml:"read_timeout"`
+	WriteTimeout      Duration `yaml:"write_timeout"`
+	IdleTimeout       Duration `yaml:"idle_timeout"`
+	MaxJobs           int      `yaml:"max_jobs"`
+	MaxConcurrentJobs int      `yaml:"max_concurrent_jobs"`
+}
+
 // LoggingConfig configures structured logging.
 type LoggingConfig struct {
 	Level  string `yaml:"level"`
@@ -83,6 +94,17 @@ type LoggingConfig struct {
 type SidecarConfig struct {
 	Enabled bool   `yaml:"enabled"`
 	URL     string `yaml:"url"`
+}
+
+// PluginConfig describes an out-of-process plugin loaded via the plugin
+// manager. Plugins are external executables speaking the JSON-RPC stdio
+// protocol (see internal/plugin).
+type PluginConfig struct {
+	Name    string            `yaml:"name"`
+	Command string            `yaml:"command"`
+	Args    []string          `yaml:"args,omitempty"`
+	Kind    string            `yaml:"kind"`
+	Env     map[string]string `yaml:"env,omitempty"`
 }
 
 // SearchConfig configures search providers and aggregation.
@@ -99,12 +121,14 @@ type SearchConfig struct {
 
 // Config is the root configuration document.
 type Config struct {
-	Crawl   CrawlConfig   `yaml:"crawl"`
-	Search  SearchConfig  `yaml:"search"`
-	Storage StorageConfig `yaml:"storage"`
-	Index   IndexConfig   `yaml:"index"`
-	Logging LoggingConfig `yaml:"logging"`
-	Sidecar SidecarConfig `yaml:"sidecar"`
+	Crawl   CrawlConfig    `yaml:"crawl"`
+	Search  SearchConfig   `yaml:"search"`
+	Storage StorageConfig  `yaml:"storage"`
+	Index   IndexConfig    `yaml:"index"`
+	API     APIConfig      `yaml:"api"`
+	Logging LoggingConfig  `yaml:"logging"`
+	Sidecar SidecarConfig  `yaml:"sidecar"`
+	Plugins []PluginConfig `yaml:"plugins,omitempty"`
 }
 
 // Default returns the built-in configuration.
@@ -133,6 +157,15 @@ func Default() *Config {
 			Enabled: true,
 			Path:    "",
 		},
+		API: APIConfig{
+			Addr:              "127.0.0.1:8080",
+			Token:             "",
+			ReadTimeout:       Duration{10 * time.Second},
+			WriteTimeout:      Duration{30 * time.Second},
+			IdleTimeout:       Duration{60 * time.Second},
+			MaxJobs:           100,
+			MaxConcurrentJobs: 2,
+		},
 		Search: SearchConfig{
 			Providers:    []string{"duckduckgo"},
 			MaxResults:   10,
@@ -152,6 +185,16 @@ func Default() *Config {
 			URL:     "http://127.0.0.1:8765",
 		},
 	}
+}
+
+// Redacted returns a copy of the configuration that is safe to print: secrets
+// such as the API token are replaced by a placeholder.
+func (c *Config) Redacted() *Config {
+	clone := *c
+	if clone.API.Token != "" {
+		clone.API.Token = "***"
+	}
+	return &clone
 }
 
 // ResolvePath returns the configuration file path to use. An explicit path is
@@ -288,6 +331,8 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 	str("RDK_STORAGE_TYPE", &cfg.Storage.Type)
 	str("RDK_STORAGE_PATH", &cfg.Storage.Path)
 	str("RDK_INDEX_PATH", &cfg.Index.Path)
+	str("RDK_API_ADDR", &cfg.API.Addr)
+	str("RDK_API_TOKEN", &cfg.API.Token)
 	str("RDK_LOGGING_LEVEL", &cfg.Logging.Level)
 	str("RDK_LOGGING_FORMAT", &cfg.Logging.Format)
 	str("RDK_SIDECAR_URL", &cfg.Sidecar.URL)
@@ -319,6 +364,11 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		func() error { return float("RDK_SEARCH_RATE_LIMIT_RPS", &cfg.Search.RateLimitRPS) },
 		func() error { return duration("RDK_SEARCH_TIMEOUT", &cfg.Search.Timeout) },
 		func() error { return boolean("RDK_SEARCH_SAFE_SEARCH", &cfg.Search.SafeSearch) },
+		func() error { return duration("RDK_API_READ_TIMEOUT", &cfg.API.ReadTimeout) },
+		func() error { return duration("RDK_API_WRITE_TIMEOUT", &cfg.API.WriteTimeout) },
+		func() error { return duration("RDK_API_IDLE_TIMEOUT", &cfg.API.IdleTimeout) },
+		func() error { return integer("RDK_API_MAX_JOBS", &cfg.API.MaxJobs) },
+		func() error { return integer("RDK_API_MAX_CONCURRENT_JOBS", &cfg.API.MaxConcurrentJobs) },
 	} {
 		if err := step(); err != nil {
 			return err
@@ -386,6 +436,34 @@ func (c *Config) Validate() error {
 	}
 	if c.Search.RateLimitRPS <= 0 {
 		problems = append(problems, "search.rate_limit_rps must be > 0")
+	}
+	if strings.TrimSpace(c.API.Addr) == "" {
+		problems = append(problems, "api.addr must not be empty")
+	}
+	if c.API.ReadTimeout.Duration <= 0 {
+		problems = append(problems, "api.read_timeout must be > 0")
+	}
+	if c.API.WriteTimeout.Duration <= 0 {
+		problems = append(problems, "api.write_timeout must be > 0")
+	}
+	if c.API.IdleTimeout.Duration <= 0 {
+		problems = append(problems, "api.idle_timeout must be > 0")
+	}
+	if c.API.MaxJobs <= 0 || c.API.MaxJobs > 10000 {
+		problems = append(problems, "api.max_jobs must be between 1 and 10000")
+	}
+	if c.API.MaxConcurrentJobs <= 0 || c.API.MaxConcurrentJobs > 64 {
+		problems = append(problems, "api.max_concurrent_jobs must be between 1 and 64")
+	}
+	for i, p := range c.Plugins {
+		if strings.TrimSpace(p.Command) == "" {
+			problems = append(problems, fmt.Sprintf("plugins[%d].command must not be empty", i))
+		}
+		switch strings.ToLower(strings.TrimSpace(p.Kind)) {
+		case "provider", "extractor":
+		default:
+			problems = append(problems, fmt.Sprintf("plugins[%d].kind must be \"provider\" or \"extractor\"", i))
+		}
 	}
 	switch strings.ToLower(c.Storage.Type) {
 	case "", "jsonl":

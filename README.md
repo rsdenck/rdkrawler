@@ -5,28 +5,35 @@
 [![CI](https://github.com/rsdenck/rdkrawler/actions/workflows/ci.yml/badge.svg)](https://github.com/rsdenck/rdkrawler/actions/workflows/ci.yml)
 
 RDKrawler é um motor modular de crawling e agregação de busca. Este repositório
-contém os **Milestones 1–3**: binário CLI em Go com crawler HTTP concorrente,
+contém os **Milestones 1–5**: binário CLI em Go com crawler HTTP concorrente,
 extração de conteúdo, armazenamento JSONL, um sidecar Python opcional de
-extração, busca web agregada via provedores plugáveis (DuckDuckGo incluído) e um
-índice full-text local em SQLite FTS5.
+extração, busca web agregada via provedores plugáveis (DuckDuckGo incluído), um
+índice full-text local em SQLite FTS5, uma API REST com jobs assíncronos de
+crawl, um sistema de plugins fora de processo (providers e extratores) e busca
+híbrida que combina o índice local com a busca web.
 
 ## O que já funciona
 
 | Componente | Estado |
 |---|---|
-| CLI (`rdkrawler`) | `version`, `config`, `search`, `crawl`, `index`, `find`, `export`, `sidecar` |
+| CLI (`rdkrawler`) | `version`, `config`, `search`, `crawl`, `index`, `find`, `export`, `sidecar`, `serve`, `plugin` |
+| API REST | busca web, busca local, retrieval de páginas/resultados, providers, jobs assíncronos com cancelamento |
+| Plugins | providers e extratores fora de processo via JSON-RPC stdio (qualquer linguagem), configurados por YAML |
+| Busca híbrida | `search --hybrid` e `/api/v1/search?hybrid=1` combinam hits do índice local (boost) com a busca web |
 | Busca web | interface `search.Provider`, DuckDuckGo (HTML + lite, sem API key), merge e dedupe entre provedores |
 | Índice | SQLite FTS5 puro Go (sem CGO), ranking BM25, snippets com destaque, upsert por URL |
 | Crawler | BFS por níveis, profundidade, limite de páginas, escopo de domínio, workers concorrentes, shutdown gracioso |
 | HTTP | timeout, limite de redirects, `robots.txt`, rate limit por host, retry com backoff + jitter, `Retry-After`, limite de corpo |
-| Segurança | bloqueio de loopback/IPs privados (SSRF), sem credenciais hardcoded, `robots.txt` por padrão |
+| Segurança | bloqueio de loopback/IPs privados (SSRF), sem credenciais hardcoded, `robots.txt` por padrão, API em loopback com auth opcional |
 | Extração | título, meta description/OpenGraph, canonical, `lang`, texto visível, links resolvidos, fingerprint SHA-256 |
 | Normalização | lowercase de scheme/host, portas default, fragmentos, parâmetros de tracking, dot-segments, dedupe |
 | Storage | JSONL append-only com dedupe por URL/query e leitura tolerante a linhas corrompidas |
-| Sidecar Python | HTTP stdlib, `/health` e `/extract`, fallback automático para Go |
+| Sidecar Python | HTTP stdlib, `/health` e `/extract` (título, texto, metadata, links), fallback automático para Go |
 | Qualidade | testes com `-race`, `go vet`, `golangci-lint`, CI multiplataforma, `govulncheck` |
 
-Ainda **não** incluído (próximos milestones): API REST e sistema de plugins.
+Ainda **não** incluído (próximos milestones): provedores built-in adicionais
+(Bing/Google Programmable Search), backends de storage além de JSONL e
+enriquecimento ML/NLP no sidecar.
 
 ## Requisitos
 
@@ -74,7 +81,11 @@ go build -o dist/rdkrawler ./cmd/rdkrawler
 ./dist/rdkrawler export --format csv --output results.csv
 ./dist/rdkrawler export --type search --format csv --output search.csv
 
-# 9. Sidecar Python (opcional)
+# 9. API REST (loopback por padrão; use RDK_API_TOKEN para autenticação)
+./dist/rdkrawler serve --addr 127.0.0.1:8080
+curl 'http://127.0.0.1:8080/api/v1/search?q=golang+crawler&limit=5'
+
+# 10. Sidecar Python (opcional)
 ./dist/rdkrawler sidecar start
 ./dist/rdkrawler sidecar status
 ```
@@ -94,8 +105,10 @@ rdkrawler search <termos> [flags]
 rdkrawler crawl <url> [url...] [flags]
 rdkrawler index [--source arquivo] [--rebuild]
 rdkrawler find <termos> [flags]
+rdkrawler serve [--addr host:porta] [--token segredo]
 rdkrawler export [--type crawl|search] [--input arquivo] [--format csv|json|jsonl|table] [--output arquivo]
 rdkrawler sidecar start|status
+rdkrawler plugin list
 ```
 
 Flags úteis de `find`:
@@ -123,6 +136,7 @@ Flags úteis de `search`:
 | `--crawl-depth N` | profundidade do crawl disparado por `--crawl` |
 | `--crawl-max-pages N` | orçamento de páginas do crawl disparado por `--crawl` |
 | `--no-index` | não atualiza o índice full-text durante `--crawl` |
+| `--hybrid` | combina hits do índice local (boost) com os resultados web |
 
 Flags úteis de `crawl`:
 
@@ -138,6 +152,13 @@ Flags úteis de `crawl`:
 | `--no-index` | não atualiza o índice full-text |
 | `--format jsonl\|json\|table` | formato de saída |
 | `-o, --output arquivo` | grava a saída em arquivo |
+
+Flags úteis de `serve`:
+
+| Flag | Descrição |
+|---|---|
+| `--addr host:porta` | endereço de escuta (default `api.addr`, `127.0.0.1:8080`) |
+| `--token segredo` | exige `Authorization: Bearer` (prefira `RDK_API_TOKEN` para não expor o segredo no histórico do shell) |
 
 Flags globais: `--config`, `--log-level`, `--log-format`, `--version`.
 
@@ -175,12 +196,21 @@ storage:
 index:
   enabled: true
   path: ""                # vazio usa <storage.path>/index.db
+api:
+  addr: 127.0.0.1:8080    # loopback por padrão
+  token: ""               # vazio desativa auth; prefira RDK_API_TOKEN
+  read_timeout: 10s
+  write_timeout: 30s
+  idle_timeout: 60s
+  max_jobs: 100
+  max_concurrent_jobs: 2
 logging:
   level: info
   format: text
 sidecar:
   enabled: false
   url: http://127.0.0.1:8765
+plugins: []               # providers/extratores fora de processo (ver seção Plugins)
 ```
 
 Variáveis de ambiente seguem o padrão `RDK_<SEÇÃO>_<CAMPO>`, por exemplo
@@ -188,7 +218,12 @@ Variáveis de ambiente seguem o padrão `RDK_<SEÇÃO>_<CAMPO>`, por exemplo
 `RDK_STORAGE_PATH=/tmp/crawl`, `RDK_LOGGING_FORMAT=json`,
 `RDK_SIDECAR_ENABLED=true`, `RDK_SEARCH_PROVIDERS=duckduckgo`,
 `RDK_SEARCH_MAX_RESULTS=20`, `RDK_SEARCH_SAFE_SEARCH=false`,
-`RDK_INDEX_ENABLED=false`, `RDK_INDEX_PATH=/tmp/index.db`.
+`RDK_INDEX_ENABLED=false`, `RDK_INDEX_PATH=/tmp/index.db`,
+`RDK_API_ADDR=127.0.0.1:9090`, `RDK_API_TOKEN=...`,
+`RDK_API_MAX_JOBS=50`, `RDK_API_MAX_CONCURRENT_JOBS=4`.
+
+O `config show` mascara `api.token` como `***`, mas ainda é recomendado manter o
+segredo fora do arquivo de configuração e fornecê-lo via `RDK_API_TOKEN`.
 
 O arquivo é resolvido nesta ordem: `--config`, `./rdkrawler.yaml`,
 `./rdkrawler.yml`, `$XDG_CONFIG_HOME/rdkrawler/config.yaml`.
@@ -199,6 +234,7 @@ O arquivo é resolvido nesta ordem: `--config`, `./rdkrawler.yaml`,
 cmd/rdkrawler/          entrypoint
 internal/
   cli/                  comandos cobra, saída JSON/JSONL/CSV/tabela
+  api/                  servidor REST, auth, retrieval e jobs de crawl
   config/               defaults, arquivo, env, validação, Duration YAML
   logging/              slog (text/json)
   urlx/                 normalização, escopo, resolução, hash
@@ -211,6 +247,7 @@ internal/
   model/                Record e Query compartilhados
   storage/              interface + backend JSONL (crawl e search)
   sidecar/              cliente HTTP do sidecar Python
+  plugin/               manager JSON-RPC stdio + adapters provider/extractor
 sidecar/                serviço Python stdlib (/health, /extract)
 ```
 
@@ -230,6 +267,134 @@ Fluxo de crawl: `crawl` normaliza as seeds → agenda por nível → `fetcher` a
 políticas HTTP → `extract` produz conteúdo → `crawl` monta `model.Record` →
 storage persiste e a CLI imprime. Links fora do escopo, duplicados ou além de
 `max_depth`/`max_pages` são descartados antes do fetch.
+
+Fluxo da API: `serve` abre o storage, o search storage e (se habilitado) o
+índice; requisições de busca usam os mesmos provedores e o mesmo índice da CLI.
+Jobs de crawl rodam em background com limite de concorrência, reaproveitam o
+pipeline do crawler, persistem em `crawl.jsonl`, atualizam o FTS5 e expõem
+status/progresso/cancelamento via REST.
+
+## API REST
+
+`rdkrawler serve` inicia a API em `127.0.0.1:8080` por padrão. Ela expõe busca
+web, busca local, retrieval dos resultados persistidos e jobs assíncronos de
+crawl. A autenticação é opcional: quando `api.token`/`RDK_API_TOKEN` está
+definido, todos os endpoints `/api/v1/*` exigem
+`Authorization: Bearer <token>`; `/healthz` permanece público para liveness.
+
+```bash
+# terminal 1
+./dist/rdkrawler serve
+
+# terminal 2: busca web (não persiste; use a CLI ou um job para persistir)
+curl 'http://127.0.0.1:8080/api/v1/search?q=golang+crawler&limit=5'
+
+# busca full-text local
+curl 'http://127.0.0.1:8080/api/v1/find?q=golang&limit=5'
+
+# cria um job de crawl assíncrono
+curl -X POST 'http://127.0.0.1:8080/api/v1/jobs' \
+  -H 'Content-Type: application/json' \
+  -d '{"urls":["https://example.com"],"depth":1,"max_pages":20}'
+
+# acompanha e cancela
+curl 'http://127.0.0.1:8080/api/v1/jobs/<id>'
+curl -X DELETE 'http://127.0.0.1:8080/api/v1/jobs/<id>'
+```
+
+Com token:
+
+```bash
+RDK_API_TOKEN=segredo ./dist/rdkrawler serve
+curl -H 'Authorization: Bearer segredo' \
+  'http://127.0.0.1:8080/api/v1/pages?limit=10'
+```
+
+### Endpoints
+
+| Método | Caminho | Descrição |
+|---|---|---|
+| `GET` | `/healthz` | liveness público com versão |
+| `GET` | `/api/v1/providers` | provedores de busca configurados |
+| `GET` | `/api/v1/search` | busca web; `q`, `limit`, `provider`, `region`, `safe_search`, `hybrid` |
+| `GET` | `/api/v1/find` | busca full-text local; `q`, `limit`, `offset` (503 se o índice estiver desabilitado) |
+| `GET` | `/api/v1/pages` | páginas crawleadas; filtros `url` (substring), `status`, `limit`, `offset` |
+| `GET` | `/api/v1/search-results` | resultados de busca persistidos; filtros `q`, `provider`, `limit`, `offset` |
+| `POST` | `/api/v1/jobs` | cria job de crawl: `{"urls":[...],"depth":N,"max_pages":N}` |
+| `GET` | `/api/v1/jobs` | lista jobs, mais recentes primeiro |
+| `GET` | `/api/v1/jobs/{id}` | status, contadores e timestamps do job |
+| `DELETE` | `/api/v1/jobs/{id}` | solicita cancelamento; jobs finalizados são idempotentes |
+
+Jobs aceitam até 10 seeds, `depth` de 0 a 10 e `max_pages` de 1 a 500 (defaults
+vêm de `crawl.max_depth`/`crawl.max_pages`, com clamp nos limites). Os estados
+são `queued`, `running`, `succeeded`, `failed` e `canceled`. `api.max_jobs`
+limita a retenção em memória (jobs finalizados mais antigos são descartados) e
+`api.max_concurrent_jobs` limita a execução simultânea; ao atingir o limite sem
+jobs finalizados para descartar, a API responde `429` com `Retry-After`. As
+páginas ficam disponíveis em `/api/v1/pages` e, quando o índice está habilitado,
+em `/api/v1/find`.
+
+Erros são JSON no formato `{"error":"..."}` com status `400` (validação), `401`
+(auth), `404`, `405`, `429` (limite de jobs), `502`/`503` (todos os provedores
+falharam/bloquearam ou índice indisponível) e `500` (falha interna, sem detalhes
+sensíveis). Requisições são logadas com `X-Request-Id`, respostas usam
+`Cache-Control: no-store` e o corpo de `POST /jobs` é limitado a 64 KiB.
+
+Por segurança, a API escuta em loopback por padrão. Se você apontar `api.addr`
+para uma interface externa, defina um token e coloque a API atrás de TLS/reverse
+proxy; o servidor emite um warning ao iniciar nesse cenário sem autenticação.
+
+## Plugins
+
+O sistema de plugins roda **fora de processo**: cada plugin é um executável
+qualquer (Python, Go, Node, …) que conversa com o RDKrawler por um protocolo
+**JSON-RPC delimitado por linha em stdin/stdout**. Isso evita as limitações do
+`go plugin` (`.so`, sem suporte a Windows) e permite escrever plugins em
+qualquer linguagem. Dois tipos são suportados:
+
+- `provider` — implementa `search.Provider` e passa a ser resolvido por nome em
+  `search --provider <nome>` e em `/api/v1/search?provider=<nome>`.
+- `extractor` — implementa `crawl.FullEnricher` e enriquece o crawl (título,
+  descrição, texto, metadata, links), com o sidecar tendo precedência quando
+  habilitado.
+
+Configuração (`rdkrawler.yaml`):
+
+```yaml
+plugins:
+  - name: stub-provider
+    command: python3
+    args: ["/caminho/para/stub_plugin.py", "--kind", "provider"]
+    kind: provider          # ou "extractor"
+    # env: {MINHA_VAR: "1"} # variáveis extras passadas ao processo do plugin
+```
+
+Um plugin responde a estes métodos (um objeto JSON por linha):
+
+| Método | `params` | `result` |
+|---|---|---|
+| `init` | `{"config": {...}}` | `null` |
+| `name` | — | `"stub-provider"` |
+| `kind` | — | `"provider"` ou `"extractor"` |
+| `search` | `{"terms","limit","region","safe_search"}` | `[{query,rank,title,url,snippet,fetched_at}]` |
+| `extract` | `{"page_url","html"}` | `{title,description,text,metadata,links}` |
+| `shutdown` | — | `null` |
+
+Requisições levam `{"id":N,"method":...,"params":...}`; respostas levam
+`{"id":N,"result":...}` ou `{"id":N,"error":"mensagem"}`. Há um exemplo completo
+em `internal/plugin/testdata/stub_plugin.py`. Plugins que falham ao carregar são
+logados e ignorados (não derrubam o comando). `rdkrawler plugin list` mostra os
+plugins carregados.
+
+## Busca híbrida (web + índice local)
+
+`search --hybrid` (e `/api/v1/search?hybrid=1`) consulta o índice full-text
+local com os mesmos termos e combina os hits com os resultados web via
+`search.HybridRank`: os hits locais recebem boost (aparecem primeiro, pois
+carregam o sinal de relevância BM25), seguidos dos resultados web ainda não
+cobertos. Tudo é deduplicado por URL normalizada e renumerado a partir de 1;
+quando uma URL aparece nas duas listas, o hit local vence. Se o índice estiver
+desabilitado, a busca híbrida simplesmente retorna os resultados web.
 
 ## Desenvolvimento
 

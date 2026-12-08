@@ -24,6 +24,10 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	t.Setenv("RDK_CRAWL_INCLUDE_SUBDOMAINS", "true")
 	t.Setenv("RDK_INDEX_ENABLED", "false")
 	t.Setenv("RDK_INDEX_PATH", "/tmp/custom-index.db")
+	t.Setenv("RDK_API_ADDR", "127.0.0.1:9999")
+	t.Setenv("RDK_API_TOKEN", "test-token")
+	t.Setenv("RDK_API_MAX_JOBS", "7")
+	t.Setenv("RDK_API_MAX_CONCURRENT_JOBS", "3")
 
 	cfg, err := Load(path)
 	if err != nil {
@@ -53,6 +57,15 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if cfg.Index.Path != "/tmp/custom-index.db" {
 		t.Errorf("Index.Path = %q, want env override", cfg.Index.Path)
 	}
+	if cfg.API.Addr != "127.0.0.1:9999" {
+		t.Errorf("API.Addr = %q, want env override", cfg.API.Addr)
+	}
+	if cfg.API.Token != "test-token" {
+		t.Errorf("API.Token = %q, want env override", cfg.API.Token)
+	}
+	if cfg.API.MaxJobs != 7 || cfg.API.MaxConcurrentJobs != 3 {
+		t.Errorf("API jobs limits = %d/%d, want 7/3", cfg.API.MaxJobs, cfg.API.MaxConcurrentJobs)
+	}
 }
 
 func TestLoadDefaultsWithoutFile(t *testing.T) {
@@ -68,6 +81,38 @@ func TestLoadDefaultsWithoutFile(t *testing.T) {
 	}
 	if cfg.Index.Path != "" {
 		t.Errorf("Index.Path = %q, want the empty default", cfg.Index.Path)
+	}
+	if cfg.API.Addr != "127.0.0.1:8080" {
+		t.Errorf("API.Addr = %q, want the loopback default", cfg.API.Addr)
+	}
+	if cfg.API.Token != "" {
+		t.Errorf("API.Token = %q, want the empty default", cfg.API.Token)
+	}
+	if cfg.API.MaxJobs != 100 || cfg.API.MaxConcurrentJobs != 2 {
+		t.Errorf("API jobs limits = %d/%d, want 100/2", cfg.API.MaxJobs, cfg.API.MaxConcurrentJobs)
+	}
+	if cfg.API.ReadTimeout.Duration != 10*time.Second ||
+		cfg.API.WriteTimeout.Duration != 30*time.Second ||
+		cfg.API.IdleTimeout.Duration != 60*time.Second {
+		t.Errorf("API timeouts = %v/%v/%v", cfg.API.ReadTimeout.Duration, cfg.API.WriteTimeout.Duration, cfg.API.IdleTimeout.Duration)
+	}
+}
+
+func TestRedactedMasksAPIToken(t *testing.T) {
+	cfg := Default()
+	cfg.API.Token = "super-secret"
+
+	redacted := cfg.Redacted()
+	if redacted.API.Token != "***" {
+		t.Errorf("redacted token = %q, want ***", redacted.API.Token)
+	}
+	if cfg.API.Token != "super-secret" {
+		t.Errorf("original token mutated to %q", cfg.API.Token)
+	}
+
+	cfg.API.Token = ""
+	if got := cfg.Redacted().API.Token; got != "" {
+		t.Errorf("empty token redacted to %q", got)
 	}
 }
 
@@ -95,6 +140,44 @@ func TestValidateRejectsBadValues(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q does not mention %q", err, want)
 		}
+	}
+}
+
+func TestValidateRejectsBadAPIValues(t *testing.T) {
+	cfg := Default()
+	cfg.API.Addr = " "
+	cfg.API.ReadTimeout = Duration{}
+	cfg.API.WriteTimeout = Duration{}
+	cfg.API.IdleTimeout = Duration{}
+	cfg.API.MaxJobs = 0
+	cfg.API.MaxConcurrentJobs = 0
+
+	err := cfg.Validate()
+	if err == nil {
+		t.Fatal("expected validation errors")
+	}
+	for _, want := range []string{"api.addr", "api.read_timeout", "api.write_timeout", "api.idle_timeout", "api.max_jobs", "api.max_concurrent_jobs"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+}
+
+func TestValidatePluginConfig(t *testing.T) {
+	cfg := Default()
+	cfg.Plugins = []PluginConfig{{Name: "p", Command: "run", Kind: "provider"}}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid plugins rejected: %v", err)
+	}
+
+	cfg.Plugins = []PluginConfig{{Name: "p", Kind: "provider"}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "command") {
+		t.Errorf("expected missing command error, got %v", err)
+	}
+
+	cfg.Plugins = []PluginConfig{{Name: "p", Command: "run", Kind: "bogus"}}
+	if err := cfg.Validate(); err == nil || !strings.Contains(err.Error(), "kind") {
+		t.Errorf("expected invalid kind error, got %v", err)
 	}
 }
 

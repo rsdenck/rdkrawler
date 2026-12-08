@@ -89,12 +89,14 @@ func (a *app) runServe(cmd *cobra.Command, flags *serveFlags) error {
 	}
 
 	server, err := api.New(cmd.Context(), api.Deps{
-		Config:      &effective,
-		Logger:      logger,
-		Store:       store,
-		SearchStore: searchStore,
-		Index:       idx,
-		Version:     Version,
+		Config:          &effective,
+		Logger:          logger,
+		Store:           store,
+		SearchStore:     searchStore,
+		Index:           idx,
+		ProviderFactory: api.ProviderFactory(a.providerFactoryWithPlugins(cmd.Context(), defaultProvider)),
+		Enricher:        a.composeEnricher(cmd.Context(), &effective, logger),
+		Version:         Version,
 	})
 	if err != nil {
 		return err

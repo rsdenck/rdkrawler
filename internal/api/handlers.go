@@ -75,6 +75,11 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	hybrid, err := boolParam(r, "hybrid", false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	region := s.cfg.Search.Region
 	if raw := strings.TrimSpace(r.URL.Query().Get("region")); raw != "" {
 		region = raw
@@ -141,6 +146,14 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	combined = search.Dedupe(combined)
+	if hybrid && s.index != nil {
+		local, err := s.localResults(r, query, limit)
+		if err != nil {
+			s.logger.Warn("hybrid local search failed", "error", err)
+		} else if len(local) > 0 {
+			combined = search.HybridRank(local, combined)
+		}
+	}
 	if len(combined) > limit {
 		combined = combined[:limit]
 	}
@@ -155,6 +168,28 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		Results: combined,
 		Errors:  failures,
 	})
+}
+
+// localResults converts full-text index hits into search results tagged with
+// the "local" provider, used by hybrid ranking.
+func (s *Server) localResults(r *http.Request, query string, limit int) ([]search.Result, error) {
+	hits, err := s.index.Search(r.Context(), index.Query{Terms: query, Limit: limit})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]search.Result, 0, len(hits))
+	for _, hit := range hits {
+		out = append(out, search.Result{
+			Provider:  "local",
+			Query:     query,
+			Rank:      hit.Rank,
+			Title:     hit.Title,
+			URL:       hit.URL,
+			Snippet:   hit.Snippet,
+			FetchedAt: hit.FetchedAt,
+		})
+	}
+	return out, nil
 }
 
 func (s *Server) handleFind(w http.ResponseWriter, r *http.Request) {

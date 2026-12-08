@@ -12,7 +12,6 @@ import (
 	"github.com/rsdenck/rdkrawler/internal/fetcher"
 	"github.com/rsdenck/rdkrawler/internal/index"
 	"github.com/rsdenck/rdkrawler/internal/model"
-	"github.com/rsdenck/rdkrawler/internal/sidecar"
 	"github.com/rsdenck/rdkrawler/internal/storage"
 )
 
@@ -123,7 +122,7 @@ func (a *app) runCrawl(cmd *cobra.Command, args []string, flags *crawlFlags) err
 		Logger:          logger,
 	})
 
-	enricher := sidecar.New(cfg.Sidecar.URL, cfg.Sidecar.Enabled, logger)
+	enricher := a.composeEnricher(cmd.Context(), cfg, logger)
 	if cfg.Sidecar.Enabled {
 		logger.Debug("sidecar enrichment enabled", "url", cfg.Sidecar.URL)
 	}

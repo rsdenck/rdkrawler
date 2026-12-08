@@ -7,12 +7,14 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/spf13/cobra"
 
 	"github.com/rsdenck/rdkrawler/internal/config"
 	"github.com/rsdenck/rdkrawler/internal/logging"
+	"github.com/rsdenck/rdkrawler/internal/plugin"
 	"github.com/rsdenck/rdkrawler/internal/search"
 )
 
@@ -29,6 +31,10 @@ type app struct {
 	cfg         *config.Config
 	logger      *slog.Logger
 	newProvider providerFactory
+
+	plugins     *plugin.Manager
+	pluginsErr  error
+	pluginsOnce sync.Once
 }
 
 // Execute runs the CLI and returns the process exit code.
@@ -67,8 +73,10 @@ func newRootCmdWith(a *app) *cobra.Command {
 		a.newFindCmd(),
 		a.newCrawlCmd(),
 		a.newIndexCmd(),
+		a.newServeCmd(),
 		a.newExportCmd(),
 		a.newSidecarCmd(),
+		a.newPluginCmd(),
 	)
 	return root
 }
