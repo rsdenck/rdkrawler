@@ -22,6 +22,8 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 
 	t.Setenv("RDK_CRAWL_CONCURRENCY", "9")
 	t.Setenv("RDK_CRAWL_INCLUDE_SUBDOMAINS", "true")
+	t.Setenv("RDK_INDEX_ENABLED", "false")
+	t.Setenv("RDK_INDEX_PATH", "/tmp/custom-index.db")
 
 	cfg, err := Load(path)
 	if err != nil {
@@ -45,6 +47,12 @@ func TestLoadDefaultsAndOverrides(t *testing.T) {
 	if cfg.Storage.Type != "jsonl" {
 		t.Errorf("Storage.Type = %q, want jsonl", cfg.Storage.Type)
 	}
+	if cfg.Index.Enabled {
+		t.Error("Index.Enabled = true, want env override false")
+	}
+	if cfg.Index.Path != "/tmp/custom-index.db" {
+		t.Errorf("Index.Path = %q, want env override", cfg.Index.Path)
+	}
 }
 
 func TestLoadDefaultsWithoutFile(t *testing.T) {
@@ -54,6 +62,12 @@ func TestLoadDefaultsWithoutFile(t *testing.T) {
 	}
 	if cfg.Crawl.MaxPages != 50 {
 		t.Errorf("MaxPages = %d, want the default 50", cfg.Crawl.MaxPages)
+	}
+	if !cfg.Index.Enabled {
+		t.Error("Index.Enabled = false, want the default true")
+	}
+	if cfg.Index.Path != "" {
+		t.Errorf("Index.Path = %q, want the empty default", cfg.Index.Path)
 	}
 }
 

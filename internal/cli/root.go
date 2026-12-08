@@ -64,7 +64,9 @@ func newRootCmdWith(a *app) *cobra.Command {
 		newVersionCmd(),
 		a.newConfigCmd(),
 		a.newSearchCmd(),
+		a.newFindCmd(),
 		a.newCrawlCmd(),
+		a.newIndexCmd(),
 		a.newExportCmd(),
 		a.newSidecarCmd(),
 	)

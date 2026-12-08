@@ -66,6 +66,13 @@ type StorageConfig struct {
 	Path string `yaml:"path"`
 }
 
+// IndexConfig configures the full-text index. An empty path defaults to
+// <storage.path>/index.db.
+type IndexConfig struct {
+	Enabled bool   `yaml:"enabled"`
+	Path    string `yaml:"path"`
+}
+
 // LoggingConfig configures structured logging.
 type LoggingConfig struct {
 	Level  string `yaml:"level"`
@@ -95,6 +102,7 @@ type Config struct {
 	Crawl   CrawlConfig   `yaml:"crawl"`
 	Search  SearchConfig  `yaml:"search"`
 	Storage StorageConfig `yaml:"storage"`
+	Index   IndexConfig   `yaml:"index"`
 	Logging LoggingConfig `yaml:"logging"`
 	Sidecar SidecarConfig `yaml:"sidecar"`
 }
@@ -120,6 +128,10 @@ func Default() *Config {
 		Storage: StorageConfig{
 			Type: "jsonl",
 			Path: "./data",
+		},
+		Index: IndexConfig{
+			Enabled: true,
+			Path:    "",
 		},
 		Search: SearchConfig{
 			Providers:    []string{"duckduckgo"},
@@ -275,6 +287,7 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 
 	str("RDK_STORAGE_TYPE", &cfg.Storage.Type)
 	str("RDK_STORAGE_PATH", &cfg.Storage.Path)
+	str("RDK_INDEX_PATH", &cfg.Index.Path)
 	str("RDK_LOGGING_LEVEL", &cfg.Logging.Level)
 	str("RDK_LOGGING_FORMAT", &cfg.Logging.Format)
 	str("RDK_SIDECAR_URL", &cfg.Sidecar.URL)
@@ -300,6 +313,7 @@ func applyEnv(cfg *Config, lookup func(string) (string, bool)) error {
 		func() error { return boolean("RDK_CRAWL_ALLOW_PRIVATE_IPS", &cfg.Crawl.AllowPrivateIPs) },
 		func() error { return boolean("RDK_CRAWL_INCLUDE_SUBDOMAINS", &cfg.Crawl.IncludeSubdomains) },
 		func() error { return boolean("RDK_SIDECAR_ENABLED", &cfg.Sidecar.Enabled) },
+		func() error { return boolean("RDK_INDEX_ENABLED", &cfg.Index.Enabled) },
 		func() error { return integer("RDK_SEARCH_MAX_RESULTS", &cfg.Search.MaxResults) },
 		func() error { return integer("RDK_SEARCH_RETRIES", &cfg.Search.Retries) },
 		func() error { return float("RDK_SEARCH_RATE_LIMIT_RPS", &cfg.Search.RateLimitRPS) },

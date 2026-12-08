@@ -5,16 +5,18 @@
 [![CI](https://github.com/rsdenck/rdkrawler/actions/workflows/ci.yml/badge.svg)](https://github.com/rsdenck/rdkrawler/actions/workflows/ci.yml)
 
 RDKrawler é um motor modular de crawling e agregação de busca. Este repositório
-contém os **Milestones 1 e 2**: binário CLI em Go com crawler HTTP concorrente,
+contém os **Milestones 1–3**: binário CLI em Go com crawler HTTP concorrente,
 extração de conteúdo, armazenamento JSONL, um sidecar Python opcional de
-extração e busca web agregada via provedores plugáveis (DuckDuckGo incluído).
+extração, busca web agregada via provedores plugáveis (DuckDuckGo incluído) e um
+índice full-text local em SQLite FTS5.
 
 ## O que já funciona
 
 | Componente | Estado |
 |---|---|
-| CLI (`rdkrawler`) | `version`, `config`, `search`, `crawl`, `export`, `sidecar` |
-| Busca | interface `search.Provider`, DuckDuckGo (HTML + lite, sem API key), merge e dedupe entre provedores |
+| CLI (`rdkrawler`) | `version`, `config`, `search`, `crawl`, `index`, `find`, `export`, `sidecar` |
+| Busca web | interface `search.Provider`, DuckDuckGo (HTML + lite, sem API key), merge e dedupe entre provedores |
+| Índice | SQLite FTS5 puro Go (sem CGO), ranking BM25, snippets com destaque, upsert por URL |
 | Crawler | BFS por níveis, profundidade, limite de páginas, escopo de domínio, workers concorrentes, shutdown gracioso |
 | HTTP | timeout, limite de redirects, `robots.txt`, rate limit por host, retry com backoff + jitter, `Retry-After`, limite de corpo |
 | Segurança | bloqueio de loopback/IPs privados (SSRF), sem credenciais hardcoded, `robots.txt` por padrão |
@@ -24,14 +26,16 @@ extração e busca web agregada via provedores plugáveis (DuckDuckGo incluído)
 | Sidecar Python | HTTP stdlib, `/health` e `/extract`, fallback automático para Go |
 | Qualidade | testes com `-race`, `go vet`, `golangci-lint`, CI multiplataforma, `govulncheck` |
 
-Ainda **não** incluído (próximos milestones): índice full-text, API REST e
-sistema de plugins.
+Ainda **não** incluído (próximos milestones): API REST e sistema de plugins.
 
 ## Requisitos
 
 - Go **1.26+** (o `go.mod` fixa a versão mínima)
 - Python **3.9+** (apenas para o sidecar opcional)
 - `make` (opcional)
+
+O driver SQLite (`modernc.org/sqlite`) é puro Go, então builds e
+cross-compiles não exigem CGO.
 
 ## Build
 
@@ -60,18 +64,26 @@ go build -o dist/rdkrawler ./cmd/rdkrawler
 # 5. Ver o resultado como tabela
 ./dist/rdkrawler crawl https://example.com --depth 1 --format table
 
-# 6. Exportar o armazenamento para CSV
+# 6. Busca full-text local no índice (BM25 + snippets)
+./dist/rdkrawler find "golang crawler" --limit 5
+
+# 7. (Re)construir o índice a partir do crawl.jsonl
+./dist/rdkrawler index --rebuild
+
+# 8. Exportar o armazenamento para CSV
 ./dist/rdkrawler export --format csv --output results.csv
 ./dist/rdkrawler export --type search --format csv --output search.csv
 
-# 7. Sidecar Python (opcional)
+# 9. Sidecar Python (opcional)
 ./dist/rdkrawler sidecar start
 ./dist/rdkrawler sidecar status
 ```
 
 Por padrão os resultados são impressos em **stdout** e também gravados em
-`./data/crawl.jsonl` (crawl) ou `./data/search.jsonl` (busca). Use `--no-store`
-para não persistir ou `-o arquivo` para salvar a saída em um arquivo.
+`./data/crawl.jsonl` (crawl) ou `./data/search.jsonl` (busca). O crawl também
+atualiza o índice `./data/index.db`. Use `--no-store` para não persistir os
+registros brutos, `--no-index` para não atualizar o índice ou `-o arquivo` para
+salvar a saída em um arquivo.
 
 ## Comandos
 
@@ -80,9 +92,20 @@ rdkrawler version
 rdkrawler config init|show|path
 rdkrawler search <termos> [flags]
 rdkrawler crawl <url> [url...] [flags]
+rdkrawler index [--source arquivo] [--rebuild]
+rdkrawler find <termos> [flags]
 rdkrawler export [--type crawl|search] [--input arquivo] [--format csv|json|jsonl|table] [--output arquivo]
 rdkrawler sidecar start|status
 ```
+
+Flags úteis de `find`:
+
+| Flag | Descrição |
+|---|---|
+| `-n, --limit N` | máximo de hits (default `10`) |
+| `--offset N` | pula os primeiros N hits |
+| `--format table\|jsonl\|json\|csv` | formato de saída |
+| `-o, --output arquivo` | grava a saída em arquivo |
 
 Flags úteis de `search`:
 
@@ -99,6 +122,7 @@ Flags úteis de `search`:
 | `--crawl` | crawla cada URL retornada após a busca |
 | `--crawl-depth N` | profundidade do crawl disparado por `--crawl` |
 | `--crawl-max-pages N` | orçamento de páginas do crawl disparado por `--crawl` |
+| `--no-index` | não atualiza o índice full-text durante `--crawl` |
 
 Flags úteis de `crawl`:
 
@@ -111,6 +135,7 @@ Flags úteis de `crawl`:
 | `--include-subdomains` | permite o domínio registrável inteiro, não só o host da seed |
 | `--no-robots` | ignora `robots.txt` (não recomendado) |
 | `--no-store` | não grava no armazenamento JSONL |
+| `--no-index` | não atualiza o índice full-text |
 | `--format jsonl\|json\|table` | formato de saída |
 | `-o, --output arquivo` | grava a saída em arquivo |
 
@@ -147,6 +172,9 @@ search:
 storage:
   type: jsonl
   path: ./data
+index:
+  enabled: true
+  path: ""                # vazio usa <storage.path>/index.db
 logging:
   level: info
   format: text
@@ -159,7 +187,8 @@ Variáveis de ambiente seguem o padrão `RDK_<SEÇÃO>_<CAMPO>`, por exemplo
 `RDK_CRAWL_MAX_PAGES=100`, `RDK_CRAWL_OBEY_ROBOTS=false`,
 `RDK_STORAGE_PATH=/tmp/crawl`, `RDK_LOGGING_FORMAT=json`,
 `RDK_SIDECAR_ENABLED=true`, `RDK_SEARCH_PROVIDERS=duckduckgo`,
-`RDK_SEARCH_MAX_RESULTS=20`, `RDK_SEARCH_SAFE_SEARCH=false`.
+`RDK_SEARCH_MAX_RESULTS=20`, `RDK_SEARCH_SAFE_SEARCH=false`,
+`RDK_INDEX_ENABLED=false`, `RDK_INDEX_PATH=/tmp/index.db`.
 
 O arquivo é resolvido nesta ordem: `--config`, `./rdkrawler.yaml`,
 `./rdkrawler.yml`, `$XDG_CONFIG_HOME/rdkrawler/config.yaml`.
@@ -178,16 +207,24 @@ internal/
   search/               interface Provider, Result, Dedupe
   search/duckduckgo/    provedor DuckDuckGo (HTML + lite)
   extract/              HTML -> título, meta, texto, links, fingerprint
+  index/                índice full-text SQLite FTS5, BM25, snippets
   model/                Record e Query compartilhados
   storage/              interface + backend JSONL (crawl e search)
   sidecar/              cliente HTTP do sidecar Python
 sidecar/                serviço Python stdlib (/health, /extract)
 ```
 
+Fluxo de indexação: cada `model.Record` válido do crawl é convertido em
+`index.Document` e sofre upsert por URL no FTS5 (`--no-index` desativa). O
+comando `index` reconstrói o índice a partir de `crawl.jsonl`, e `find` consulta
+com BM25 (peso maior para título, depois descrição e conteúdo), com todos os
+termos em AND e snippets destacados. Em corpora muito pequenos o IDF do BM25
+pode zerar os scores; a ordenação por relevância continua válida.
+
 Fluxo de busca: `search` consulta cada provedor configurado → `search.Dedupe`
 remove URLs repetidas preservando o melhor rank → resultados vão para
 `search.jsonl` → a CLI imprime. Com `--crawl`, as URLs viram seeds do crawler e
-passam pelo mesmo pipeline HTTP/extração/storage do comando `crawl`.
+passam pelo mesmo pipeline HTTP/extração/storage/indexação do comando `crawl`.
 
 Fluxo de crawl: `crawl` normaliza as seeds → agenda por nível → `fetcher` aplica
 políticas HTTP → `extract` produz conteúdo → `crawl` monta `model.Record` →
@@ -233,7 +270,7 @@ os termos de uso dos sites e a legislação aplicável.
 
 ## Roadmap (próximos milestones)
 
-1. Índice full-text e backend SQLite (FTS5).
-2. API REST para busca, jobs e retrieval.
-3. Sistema de plugins (providers, extratores, storage).
-4. Enriquecimento Python mais rico (documentos, NLP).
+1. API REST para busca, jobs e retrieval.
+2. Sistema de plugins (providers, extratores, storage).
+3. Enriquecimento Python mais rico (documentos, NLP).
+4. Busca híbrida: juntar resultados web e locais em um único ranking.

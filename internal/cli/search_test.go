@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/rsdenck/rdkrawler/internal/config"
+	"github.com/rsdenck/rdkrawler/internal/index"
 	"github.com/rsdenck/rdkrawler/internal/search"
 )
 
@@ -263,6 +264,18 @@ func TestSearchCommandCrawlsResults(t *testing.T) {
 	}
 	if records[0].Title != "Search Seed" {
 		t.Errorf("Title = %q, want Search Seed", records[0].Title)
+	}
+
+	findOut, err := runCLI(t, &app{}, "find", "hello", "--config", configPath, "--format", "json")
+	if err != nil {
+		t.Fatalf("find after search --crawl error: %v", err)
+	}
+	var hits []index.Hit
+	if err := json.Unmarshal([]byte(findOut), &hits); err != nil {
+		t.Fatalf("decode find output: %v\n%s", err, findOut)
+	}
+	if len(hits) != 1 {
+		t.Fatalf("got %d indexed hits, want 1: %+v", len(hits), hits)
 	}
 }
 

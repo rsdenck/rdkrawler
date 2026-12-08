@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/rsdenck/rdkrawler/internal/index"
 	"github.com/rsdenck/rdkrawler/internal/model"
 	"github.com/rsdenck/rdkrawler/internal/search"
 )
@@ -206,6 +207,89 @@ func readSearchJSONL(path string) ([]search.Result, error) {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	return results, nil
+}
+
+// writeFindResults renders full-text hits to stdout or to path.
+func writeFindResults(stdout io.Writer, path, format string, hits []index.Hit) error {
+	writer := stdout
+	var file *os.File
+	if path != "" {
+		f, err := os.Create(path) // #nosec G304 -- the output path is chosen by the user on the command line.
+		if err != nil {
+			return fmt.Errorf("create output %s: %w", path, err)
+		}
+		file = f
+		writer = f
+	}
+	if file != nil {
+		defer func() { _ = file.Close() }()
+	}
+
+	switch format {
+	case "jsonl":
+		encoder := json.NewEncoder(writer)
+		encoder.SetEscapeHTML(false)
+		for _, hit := range hits {
+			if err := encoder.Encode(hit); err != nil {
+				return err
+			}
+		}
+	case "json":
+		encoder := json.NewEncoder(writer)
+		encoder.SetIndent("", "  ")
+		encoder.SetEscapeHTML(false)
+		if hits == nil {
+			hits = []index.Hit{}
+		}
+		if err := encoder.Encode(hits); err != nil {
+			return err
+		}
+	case "table":
+		tw := tabwriter.NewWriter(writer, 0, 4, 2, ' ', 0)
+		if _, err := fmt.Fprintln(tw, "RANK\tSCORE\tTITLE\tURL\tSNIPPET"); err != nil {
+			return err
+		}
+		for _, hit := range hits {
+			if _, err := fmt.Fprintf(tw, "%d\t%.3f\t%s\t%s\t%s\n", hit.Rank, hit.Score, truncate(hit.Title, 50), hit.URL, truncate(hit.Snippet, 70)); err != nil {
+				return err
+			}
+		}
+		return tw.Flush()
+	case "csv":
+		return writeFindCSV(writer, hits)
+	default:
+		return fmt.Errorf("unsupported format %q", format)
+	}
+
+	if file != nil {
+		return file.Sync()
+	}
+	return nil
+}
+
+func writeFindCSV(w io.Writer, hits []index.Hit) error {
+	writer := csv.NewWriter(w)
+	header := []string{"rank", "score", "url", "title", "description", "lang", "fetched_at", "snippet"}
+	if err := writer.Write(header); err != nil {
+		return err
+	}
+	for _, hit := range hits {
+		row := []string{
+			strconv.Itoa(hit.Rank),
+			strconv.FormatFloat(hit.Score, 'f', 3, 64),
+			hit.URL,
+			hit.Title,
+			hit.Description,
+			hit.Lang,
+			hit.FetchedAt.Format(time.RFC3339),
+			hit.Snippet,
+		}
+		if err := writer.Write(row); err != nil {
+			return err
+		}
+	}
+	writer.Flush()
+	return writer.Error()
 }
 
 func writeCSV(w io.Writer, records []model.Record) error {

@@ -10,6 +10,7 @@ import (
 	"github.com/rsdenck/rdkrawler/internal/config"
 	"github.com/rsdenck/rdkrawler/internal/crawl"
 	"github.com/rsdenck/rdkrawler/internal/fetcher"
+	"github.com/rsdenck/rdkrawler/internal/index"
 	"github.com/rsdenck/rdkrawler/internal/model"
 	"github.com/rsdenck/rdkrawler/internal/sidecar"
 	"github.com/rsdenck/rdkrawler/internal/storage"
@@ -23,6 +24,7 @@ type crawlFlags struct {
 	includeSubdomains bool
 	noRobots          bool
 	noStore           bool
+	noIndex           bool
 	output            string
 	format            string
 }
@@ -49,6 +51,7 @@ func (a *app) newCrawlCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&flags.includeSubdomains, "include-subdomains", false, "allow the whole registrable domain, including subdomains")
 	cmd.Flags().BoolVar(&flags.noRobots, "no-robots", false, "ignore robots.txt (not recommended)")
 	cmd.Flags().BoolVar(&flags.noStore, "no-store", false, "do not persist results in the JSONL store")
+	cmd.Flags().BoolVar(&flags.noIndex, "no-index", false, "do not update the full-text index")
 	cmd.Flags().StringVarP(&flags.output, "output", "o", "", "write results to this file instead of stdout")
 	cmd.Flags().StringVar(&flags.format, "format", "jsonl", "output format: jsonl, json, table")
 
@@ -98,6 +101,15 @@ func (a *app) runCrawl(cmd *cobra.Command, args []string, flags *crawlFlags) err
 		}()
 	}
 
+	var idx index.Index
+	if !flags.noIndex {
+		idx, err = openConfiguredIndex(cfg, logger)
+		if err != nil {
+			return err
+		}
+		defer closeIndex(idx, logger)
+	}
+
 	httpClient := fetcher.New(fetcher.Config{
 		UserAgent:       crawlCfg.UserAgent,
 		Timeout:         crawlCfg.Timeout.Duration,
@@ -124,12 +136,12 @@ func (a *app) runCrawl(cmd *cobra.Command, args []string, flags *crawlFlags) err
 		Logger:            logger,
 		Enricher:          enricher,
 		OnRecord: func(record model.Record) {
-			if store == nil {
-				return
+			if store != nil {
+				if saveErr := store.Save(record); saveErr != nil {
+					logger.Warn("store record", "url", record.URL, "error", saveErr)
+				}
 			}
-			if saveErr := store.Save(record); saveErr != nil {
-				logger.Warn("store record", "url", record.URL, "error", saveErr)
-			}
+			indexRecord(cmd.Context(), idx, logger, record)
 		},
 		OnError: func(url string, fetchErr error) {
 			if errors.Is(fetchErr, fetcher.ErrRobotsDisallowed) {

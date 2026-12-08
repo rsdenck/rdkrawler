@@ -13,6 +13,7 @@ import (
 	"github.com/rsdenck/rdkrawler/internal/config"
 	"github.com/rsdenck/rdkrawler/internal/crawl"
 	"github.com/rsdenck/rdkrawler/internal/fetcher"
+	"github.com/rsdenck/rdkrawler/internal/index"
 	"github.com/rsdenck/rdkrawler/internal/model"
 	"github.com/rsdenck/rdkrawler/internal/search"
 	"github.com/rsdenck/rdkrawler/internal/search/duckduckgo"
@@ -32,6 +33,7 @@ type searchFlags struct {
 	crawlResults  bool
 	crawlDepth    int
 	crawlMaxPages int
+	noIndex       bool
 }
 
 func (a *app) newSearchCmd() *cobra.Command {
@@ -59,6 +61,7 @@ func (a *app) newSearchCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&flags.crawlResults, "crawl", false, "crawl every result URL after searching")
 	cmd.Flags().IntVar(&flags.crawlDepth, "crawl-depth", -1, "crawl depth for --crawl (overrides crawl.max_depth)")
 	cmd.Flags().IntVar(&flags.crawlMaxPages, "crawl-max-pages", 0, "page budget for --crawl (overrides crawl.max_pages)")
+	cmd.Flags().BoolVar(&flags.noIndex, "no-index", false, "do not update the full-text index during --crawl")
 
 	return cmd
 }
@@ -230,6 +233,15 @@ func (a *app) crawlSearchResults(cmd *cobra.Command, cfg *config.Config, logger 
 		}
 	}()
 
+	var indexer index.Index
+	if !flags.noIndex {
+		indexer, err = openConfiguredIndex(cfg, logger)
+		if err != nil {
+			return err
+		}
+		defer closeIndex(indexer, logger)
+	}
+
 	httpClient := fetcher.New(fetcher.Config{
 		UserAgent:       crawlCfg.UserAgent,
 		Timeout:         crawlCfg.Timeout.Duration,
@@ -254,6 +266,7 @@ func (a *app) crawlSearchResults(cmd *cobra.Command, cfg *config.Config, logger 
 			if saveErr := store.Save(record); saveErr != nil {
 				logger.Warn("store record", "url", record.URL, "error", saveErr)
 			}
+			indexRecord(cmd.Context(), indexer, logger, record)
 		},
 		OnError: func(url string, crawlErr error) {
 			if errors.Is(crawlErr, fetcher.ErrRobotsDisallowed) {
